@@ -1,0 +1,25 @@
+Implementar um sistema de transferência de arquivos (FTP simplificado) na modalidade cliente-servidor
+Usar o Cliente em um computador e o servidor em outro
+
+    Conectar os dois computadores através de um cabo de rede diretamente
+
+Valor 40,0
+Trabalho deve ser apresentado pelos dois membros da equipe
+
+    Entregar um relatório impresso no dia da apresentação com uma página com as escolhas que a equipe teve que fazer ao longo do desenvolvimento
+
+Entrega via UFPR Virtual
+
+    Código fonte e arquivo executável em um arquivo .tgz – nome do arquivo deve ser o GRR da dupla
+    Relatório em pdf
+
+Respeitar o protocolo de comunicação definido em sala
+Detalhes implementação:
+
+    Timeout é obrigatório
+    Controle de Fluxo é Para-e-espera
+    Obrigatório C ou C++ OU GO
+    Comunicação por RAWSocket
+    RAWSocket só pode ser executado como root nas máquinas
+
+
