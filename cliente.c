@@ -1,3 +1,22 @@
+// ============================================================
+// Cliente do FTP Simplificado (programa principal)
+// Redes de Computadores I
+// Trabalho 1 - FTP Simplificado
+//
+// Comunicacao por RAW socket entre dois computadores ligados
+// diretamente por um cabo de rede (precisa rodar como root).
+//
+// Modulos:
+//   protocolo.h   formato do quadro, montagem/desmontagem e paridade
+//   conexao.h     raw socket, timeout, retransmissao e para-e-espera
+//   util.h        funcoes auxiliares (tamanho, erros, ls)
+//
+// Opcoes:
+//   -v  mostra cada mensagem enviada e recebida
+//
+// Comandos: ls, cd, get, put, lls, lcd, ajuda, sair
+// ============================================================
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,20 +28,30 @@
 #include "conexao.h"
 #include "util.h"
 
+// ============================================================
+// Inicialização de Variaveis do Cliente
+// ============================================================
 static conexao_t con;
 
-static void erro_servidor(quadro_t *q)
-{
+// ============================================================
+// FUNÇÃO AUXILIAR: Mostra Erro Vindo do Servidor
+// ============================================================
+static void erro_servidor(quadro_t *q) {
     printf("erro: %s\n", msg_erro(q->tam > 0 ? q->dados[0] : E_OUTRO));
 }
 
-static void sem_resposta(void)
-{
+// ============================================================
+// FUNÇÃO AUXILIAR: Servidor Nao Respondeu
+// ============================================================
+static void sem_resposta(void) {
     printf("servidor nao respondeu (timeout)\n");
 }
 
-static void mostra_progresso(unsigned long long feito, unsigned long long total, int *ultimo)
-{
+// ============================================================
+// FUNÇÃO AUXILIAR: Barra de Progresso
+// ============================================================
+// So reimprime quando a porcentagem muda
+static void mostra_progresso(unsigned long long feito, unsigned long long total, int *ultimo) {
     int pct = total ? (int)(feito * 100 / total) : 100;
 
     if (pct != *ultimo) {
@@ -32,8 +61,10 @@ static void mostra_progresso(unsigned long long feito, unsigned long long total,
     }
 }
 
-static void cmd_cd(const char *dir)
-{
+// ============================================================
+// Função do Comando cd
+// ============================================================
+static void cmd_cd(const char *dir) {
     quadro_t q;
 
     envia(&con, T_CD, dir, strlen(dir));
@@ -41,14 +72,17 @@ static void cmd_cd(const char *dir)
         sem_resposta();
         return;
     }
-    if (q.tipo == T_ERRO)
+    if (q.tipo == T_ERRO) {
         erro_servidor(&q);
-    else if (q.tipo != T_OK)
+    } else if (q.tipo != T_OK) {
         printf("resposta inesperada: %s\n", nome_tipo(q.tipo));
+    }
 }
 
-static void cmd_ls(const char *opcoes)
-{
+// ============================================================
+// Função do Comando ls
+// ============================================================
+static void cmd_ls(const char *opcoes) {
     quadro_t q;
 
     envia(&con, T_LS, opcoes, strlen(opcoes));
@@ -74,18 +108,18 @@ static void cmd_ls(const char *opcoes)
     fflush(stdout);
 }
 
-static void cmd_get(const char *nome_remoto)
-{
-    char copia[MAX_DADOS + 1], nome[MAX_DADOS + 1];
-    unsigned long long tam, recebidos = 0;
-    quadro_t q;
-    FILE *arq = NULL;
-    uint8_t cod;
-    int pct = -1, erro;
-
+// ============================================================
+// Função do Comando get
+// ============================================================
+static void cmd_get(const char *nome_remoto) {
+    // --- 1. Nome Local (sem o caminho) ---
+    char copia[MAX_DADOS + 1];
+    char nome[MAX_DADOS + 1];
     strcpy(copia, nome_remoto);
     strcpy(nome, basename(copia));
 
+    // --- 2. Pede o Arquivo e Recebe o Tamanho ---
+    quadro_t q;
     envia(&con, T_GET, nome_remoto, strlen(nome_remoto));
     if (recebe(&con, &q, 0) < 0) {
         sem_resposta();
@@ -99,25 +133,31 @@ static void cmd_get(const char *nome_remoto)
         printf("resposta inesperada: %s\n", nome_tipo(q.tipo));
         return;
     }
-    tam = le_tamanho(q.dados);
+    unsigned long long tam = le_tamanho(q.dados);
 
-    /* confere se cabe e se da pra criar o arquivo antes de aceitar */
-    erro = pode_escrever(nome);
-    if (erro < 0 && espaco_livre(".") < tam)
+    // --- 3. Confere se Cabe e se Da pra Criar o Arquivo ---
+    FILE *arq = NULL;
+    int erro = pode_escrever(nome);
+    if (erro < 0 && espaco_livre(".") < tam) {
         erro = E_ESPACO;
+    }
     if (erro < 0) {
         arq = fopen(nome, "wb");
-        if (arq == NULL)
+        if (arq == NULL) {
             erro = erro_errno(errno);
+        }
     }
     if (erro >= 0) {
-        cod = erro;
+        uint8_t cod = erro;
         envia(&con, T_ERRO, &cod, 1);
         printf("erro local: %s\n", msg_erro(erro));
         return;
     }
     envia(&con, T_OK, NULL, 0);
 
+    // --- 4. Recebe os Dados (para-e-espera) ---
+    unsigned long long recebidos = 0;
+    int pct = -1;
     for (;;) {
         if (recebe(&con, &q, 0) < 0) {
             printf("\n");
@@ -148,16 +188,21 @@ static void cmd_get(const char *nome_remoto)
     }
     fclose(arq);
 
+    // --- 5. Resultado ---
     mostra_progresso(recebidos, tam, &pct);
     printf("\n");
-    if (recebidos != tam)
+    if (recebidos != tam) {
         printf("aviso: esperava %llu bytes e chegaram %llu\n", tam, recebidos);
-    else
+    } else {
         printf("%s recebido\n", nome);
+    }
 }
 
-static int espera_ok(void)
-{
+// ============================================================
+// FUNÇÃO AUXILIAR: Espera OK do Servidor
+// ============================================================
+// Devolve 0 se chegou OK, -1 caso contrario (mensagem na tela)
+static int espera_ok(void) {
     quadro_t q;
 
     if (recebe(&con, &q, 0) < 0) {
@@ -175,17 +220,12 @@ static int espera_ok(void)
     return 0;
 }
 
-static void cmd_put(const char *caminho)
-{
-    char copia[4096], *nome;
-    uint8_t buf[MAX_DADOS], tam_bytes[8];
-    unsigned long long enviados = 0;
+// ============================================================
+// Função do Comando put
+// ============================================================
+static void cmd_put(const char *caminho) {
+    // --- 1. Abre o Arquivo Local ---
     struct stat st;
-    quadro_t q;
-    FILE *arq;
-    size_t lidos;
-    int pct = -1;
-
     if (stat(caminho, &st) < 0) {
         perror(caminho);
         return;
@@ -194,27 +234,31 @@ static void cmd_put(const char *caminho)
         printf("%s nao e um arquivo regular\n", caminho);
         return;
     }
-    arq = fopen(caminho, "rb");
+    FILE *arq = fopen(caminho, "rb");
     if (arq == NULL) {
         perror(caminho);
         return;
     }
 
+    // --- 2. Nome Remoto (sem o caminho) ---
+    char copia[4096];
     strncpy(copia, caminho, sizeof(copia) - 1);
     copia[sizeof(copia) - 1] = '\0';
-    nome = basename(copia);
+    char *nome = basename(copia);
     if (strlen(nome) > MAX_DADOS) {
         printf("nome de arquivo muito grande (max %d)\n", MAX_DADOS);
         fclose(arq);
         return;
     }
 
+    // --- 3. Pede pra Enviar e Manda o Tamanho ---
     envia(&con, T_PUT, nome, strlen(nome));
     if (espera_ok() < 0) {
         fclose(arq);
         return;
     }
 
+    uint8_t tam_bytes[8];
     escreve_tamanho(tam_bytes, st.st_size);
     envia(&con, T_DESCRITOR, tam_bytes, 8);
     if (espera_ok() < 0) {
@@ -222,6 +266,12 @@ static void cmd_put(const char *caminho)
         return;
     }
 
+    // --- 4. Envia os Dados (para-e-espera) ---
+    uint8_t buf[MAX_DADOS];
+    unsigned long long enviados = 0;
+    int pct = -1;
+    quadro_t q;
+    size_t lidos;
     while ((lidos = fread(buf, 1, sizeof(buf), arq)) > 0) {
         envia(&con, T_DADOS, buf, lidos);
         if (recebe(&con, &q, 0) < 0) {
@@ -246,6 +296,7 @@ static void cmd_put(const char *caminho)
     }
     fclose(arq);
 
+    // --- 5. Fim da Transferencia ---
     envia(&con, T_FIM, NULL, 0);
     if (recebe(&con, &q, 0) < 0) {
         printf("\n");
@@ -256,8 +307,10 @@ static void cmd_put(const char *caminho)
     printf("\n%s enviado\n", nome);
 }
 
-static void ajuda(void)
-{
+// ============================================================
+// Função de Ajuda (lista de comandos)
+// ============================================================
+static void ajuda(void) {
     printf("comandos:\n"
            "  ls [opcoes]    lista o diretorio do servidor (ex: ls -l -a)\n"
            "  cd <dir>       muda o diretorio do servidor\n"
@@ -268,57 +321,75 @@ static void ajuda(void)
            "  sair\n");
 }
 
-/* tira espaco do comeco e do fim */
-static char *apara(char *s)
-{
-    char *fim;
-
-    while (*s == ' ' || *s == '\t')
+// ============================================================
+// FUNÇÃO AUXILIAR: Remove Espacos das Pontas
+// ============================================================
+// Tira espaco do comeco e do fim (inclusive o '\n' do fgets)
+static char *apara(char *s) {
+    while (*s == ' ' || *s == '\t') {
         s++;
-    fim = s + strlen(s);
-    while (fim > s && (fim[-1] == ' ' || fim[-1] == '\t' || fim[-1] == '\n' || fim[-1] == '\r'))
+    }
+    char *fim = s + strlen(s);
+    while (fim > s && (fim[-1] == ' ' || fim[-1] == '\t' || fim[-1] == '\n' || fim[-1] == '\r')) {
         *--fim = '\0';
+    }
     return s;
 }
 
-static void uso(const char *prog)
-{
+// ============================================================
+// Função de Uso do Programa
+// ============================================================
+static void uso(const char *prog) {
     fprintf(stderr, "uso: %s [-v] <interface> [mac do servidor]\n", prog);
     exit(1);
 }
 
-int main(int argc, char **argv)
-{
-    char linha[1024], *cmd, *arg, *p;
-    int verbose = 0, i = 1;
+// ============================================================
+// FUNÇÃO PRINCIPAL
+// ============================================================
+int main(int argc, char **argv) {
 
+    // 1. Le as Opções da Linha de Comando
+    int verbose = 0;
+    int i = 1;
     if (argc > 1 && strcmp(argv[1], "-v") == 0) {
         verbose = 1;
         i++;
     }
-    if (argc - i < 1 || argc - i > 2)
+    if (argc - i < 1 || argc - i > 2) {
         uso(argv[0]);
+    }
 
-    if (abre_conexao(&con, argv[i], argc - i == 2 ? argv[i + 1] : NULL) < 0)
+    // 2. Abre a Conexao
+    if (abre_conexao(&con, argv[i], argc - i == 2 ? argv[i + 1] : NULL) < 0) {
         return 1;
+    }
     con.verbose = verbose;
     inicia_sequencia(&con);
 
     printf("conectado pela interface %s. digite 'ajuda' para ver os comandos\n", argv[i]);
 
+    // 3. Laco de Comandos
+    char linha[1024];
     for (;;) {
+        // 3.1. Le a linha
         printf("ftp> ");
         fflush(stdout);
-        if (fgets(linha, sizeof(linha), stdin) == NULL)
+        if (fgets(linha, sizeof(linha), stdin) == NULL) {
             break;
+        }
 
-        cmd = apara(linha);
-        if (*cmd == '\0')
+        char *cmd = apara(linha);
+        if (*cmd == '\0') {
             continue;
+        }
 
-        p = cmd;
-        while (*p && *p != ' ' && *p != '\t')
+        // 3.2. Separa comando e argumento
+        char *arg;
+        char *p = cmd;
+        while (*p && *p != ' ' && *p != '\t') {
             p++;
+        }
         if (*p) {
             *p = '\0';
             arg = apara(p + 1);
@@ -326,27 +397,32 @@ int main(int argc, char **argv)
             arg = p;
         }
 
-        if (strcmp(cmd, "sair") == 0 || strcmp(cmd, "exit") == 0 || strcmp(cmd, "quit") == 0)
+        // 3.3. Comandos locais
+        if (strcmp(cmd, "sair") == 0 || strcmp(cmd, "exit") == 0 || strcmp(cmd, "quit") == 0) {
             break;
+        }
         if (strcmp(cmd, "ajuda") == 0 || strcmp(cmd, "help") == 0) {
             ajuda();
             continue;
         }
         if (strcmp(cmd, "lls") == 0) {
-            if (opcoes_validas(arg))
+            if (opcoes_validas(arg)) {
                 ls_local(arg);
-            else
+            } else {
                 printf("opcoes invalidas\n");
+            }
             continue;
         }
         if (strcmp(cmd, "lcd") == 0) {
-            if (*arg == '\0')
+            if (*arg == '\0') {
                 printf("uso: lcd <diretorio>\n");
-            else if (chdir(arg) < 0)
+            } else if (chdir(arg) < 0) {
                 perror(arg);
+            }
             continue;
         }
 
+        // 3.4. Validação dos comandos remotos
         if (strcmp(cmd, "ls") != 0 && strcmp(cmd, "cd") != 0 &&
             strcmp(cmd, "get") != 0 && strcmp(cmd, "put") != 0) {
             printf("comando desconhecido: %s\n", cmd);
@@ -361,14 +437,16 @@ int main(int argc, char **argv)
             continue;
         }
 
-        /* descarta mensagem velha que tenha ficado no socket */
+        // 3.5. Descarta mensagem velha que tenha ficado no socket
         limpa_buffer(&con);
 
+        // 3.6. Comandos remotos
         if (strcmp(cmd, "ls") == 0) {
-            if (opcoes_validas(arg))
+            if (opcoes_validas(arg)) {
                 cmd_ls(arg);
-            else
+            } else {
                 printf("opcoes invalidas\n");
+            }
         } else if (strcmp(cmd, "cd") == 0) {
             cmd_cd(arg);
         } else if (strcmp(cmd, "get") == 0) {
@@ -378,6 +456,7 @@ int main(int argc, char **argv)
         }
     }
 
+    // 4. Encerra
     fecha_conexao(&con);
     return 0;
 }
