@@ -1,24 +1,20 @@
-CC      = gcc
-CFLAGS  = -Wall -Wextra -O2
-OBJS    = protocolo.o conexao.o util.o
-GRR     = GRRxxxxxxxx_GRRyyyyyyyy
+CC     = gcc
+CFLAGS = -O2 -Wall -Wextra
+
+SRC  = protocolo.c conexao.c util.c
+OBJ  = $(SRC:.c=.o)
+DEPS = protocolo.h conexao.h util.h
 
 all: cliente servidor
 
-cliente: cliente.o $(OBJS)
-	$(CC) $(CFLAGS) -o $@ $^
+cliente: cliente.o $(OBJ)
+	$(CC) $(CFLAGS) -o $@ cliente.o $(OBJ)
 
-servidor: servidor.o $(OBJS)
-	$(CC) $(CFLAGS) -o $@ $^
+servidor: servidor.o $(OBJ)
+	$(CC) $(CFLAGS) -o $@ servidor.o $(OBJ)
 
-%.o: %.c
-	$(CC) $(CFLAGS) -c $<
-
-cliente.o: cliente.c conexao.h protocolo.h util.h
-servidor.o: servidor.c conexao.h protocolo.h util.h
-conexao.o: conexao.c conexao.h protocolo.h
-protocolo.o: protocolo.c protocolo.h
-util.o: util.c util.h conexao.h protocolo.h
+%.o: %.c $(DEPS)
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 clean:
 	rm -f *.o
@@ -26,11 +22,4 @@ clean:
 purge: clean
 	rm -f cliente servidor
 
-# make entrega GRR=GRR20201234_GRR20205678
-entrega: all
-	mkdir -p $(GRR)
-	cp *.c *.h Makefile cliente servidor $(GRR)/
-	tar czf $(GRR).tgz $(GRR)
-	rm -rf $(GRR)
-
-.PHONY: all clean purge entrega
+.PHONY: all clean purge

@@ -1,3 +1,22 @@
+// ============================================================
+// Servidor do FTP Simplificado (programa principal)
+// Redes de Computadores I
+// Trabalho 1 - FTP Simplificado
+//
+// Comunicacao por RAW socket entre dois computadores ligados
+// diretamente por um cabo de rede (precisa rodar como root).
+//
+// Modulos:
+//   protocolo.h   formato do quadro, montagem/desmontagem e paridade
+//   conexao.h     raw socket, timeout, retransmissao e para-e-espera
+//   util.h        funcoes auxiliares (tamanho, erros, ls)
+//
+// Opcoes:
+//   -v  mostra cada mensagem enviada e recebida
+//
+// Atende os comandos cd, ls, get e put do cliente, um por vez.
+// ============================================================
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,34 +28,39 @@
 #include "conexao.h"
 #include "util.h"
 
+// ============================================================
+// Inicialização de Variaveis do Servidor
+// ============================================================
 static conexao_t con;
 
-static void responde_erro(int cod)
-{
+// ============================================================
+// FUNÇÃO AUXILIAR: Responde com Erro
+// ============================================================
+static void responde_erro(int cod) {
     uint8_t c = cod;
     envia(&con, T_ERRO, &c, 1);
 }
 
-/*
- * Chegou outra coisa no meio de uma operacao. Se for um comando novo, o
- * cliente ja desistiu desta operacao (perdeu alguma mensagem nossa e deu
- * timeout): guarda o comando pra tratar no laco principal em vez de perder.
- */
-static void guarda_se_comando(const quadro_t *q)
-{
+// ============================================================
+// FUNÇÃO AUXILIAR: Guarda Comando que Chegou Fora de Hora
+// ============================================================
+// Chegou outra coisa no meio de uma operacao. Se for um comando
+// novo, o cliente ja desistiu desta operacao (perdeu alguma
+// mensagem nossa e deu timeout): guarda o comando pra tratar no
+// laco principal em vez de perder.
+static void guarda_se_comando(const quadro_t *q) {
     if (q->tipo == T_CD || q->tipo == T_LS || q->tipo == T_GET || q->tipo == T_PUT) {
         con.pendente = *q;
         con.tem_pendente = 1;
     }
 }
 
-/*
- * Espera o ACK da ultima mensagem de uma operacao. Se o cliente ja mandou um
- * comando novo e porque o ACK se perdeu, entao guarda o comando pra tratar
- * depois no laco principal.
- */
-static void espera_ack_final(void)
-{
+// ============================================================
+// FUNÇÃO AUXILIAR: Espera o ACK Final de uma Operacao
+// ============================================================
+// Se o cliente ja mandou um comando novo e porque o ACK se perdeu,
+// entao guarda o comando pra tratar depois no laco principal.
+static void espera_ack_final(void) {
     quadro_t q;
 
     if (recebe(&con, &q, 0) < 0) {
@@ -49,16 +73,17 @@ static void espera_ack_final(void)
     }
 }
 
-/* manda um bloco de bytes quebrado em varias mensagens, esperando ACK de
- * cada uma (para-e-espera). Retorna 0 se deu tudo certo */
-static int envia_bloco(int tipo, const uint8_t *buf, size_t n)
-{
+// ============================================================
+// FUNÇÃO AUXILIAR: Envio de um Bloco em Varias Mensagens
+// ============================================================
+// Manda um bloco de bytes quebrado em varias mensagens, esperando
+// ACK de cada uma (para-e-espera). Devolve 0 se deu tudo certo.
+static int envia_bloco(int tipo, const uint8_t *buf, size_t n) {
     quadro_t q;
     size_t enviado = 0;
-    int pedaco;
 
     while (enviado < n) {
-        pedaco = n - enviado > MAX_DADOS ? MAX_DADOS : n - enviado;
+        int pedaco = n - enviado > MAX_DADOS ? MAX_DADOS : n - enviado;
         envia(&con, tipo, buf + enviado, pedaco);
         if (recebe(&con, &q, 0) < 0) {
             fprintf(stderr, "cliente parou de responder\n");
@@ -74,14 +99,15 @@ static int envia_bloco(int tipo, const uint8_t *buf, size_t n)
     return 0;
 }
 
-static void trata_cd(quadro_t *q)
-{
+// ============================================================
+// Função de Tratamento do cd
+// ============================================================
+static void trata_cd(quadro_t *q) {
     char dir[MAX_DADOS + 1];
-    struct stat st;
-
     copia_texto(dir, q->dados, q->tam);
     printf("cd %s\n", dir);
 
+    struct stat st;
     if (stat(dir, &st) < 0) {
         responde_erro(erro_errno(errno));
         return;
@@ -97,12 +123,12 @@ static void trata_cd(quadro_t *q)
     envia(&con, T_OK, NULL, 0);
 }
 
-static void trata_ls(quadro_t *q)
-{
+// ============================================================
+// Função de Tratamento do ls
+// ============================================================
+static void trata_ls(quadro_t *q) {
+    // --- 1. Valida as Opções ---
     char opcoes[MAX_DADOS + 1];
-    char *saida;
-    size_t tam;
-
     copia_texto(opcoes, q->dados, q->tam);
     printf("ls %s\n", opcoes);
 
@@ -111,12 +137,15 @@ static void trata_ls(quadro_t *q)
         return;
     }
 
-    saida = executa_ls(opcoes, &tam);
+    // --- 2. Roda o ls ---
+    size_t tam;
+    char *saida = executa_ls(opcoes, &tam);
     if (saida == NULL) {
         responde_erro(E_OUTRO);
         return;
     }
 
+    // --- 3. Manda a Saida e o Fim ---
     if (envia_bloco(T_MOSTRA, (uint8_t *)saida, tam) == 0) {
         envia(&con, T_FIM, NULL, 0);
         espera_ack_final();
@@ -124,18 +153,16 @@ static void trata_ls(quadro_t *q)
     free(saida);
 }
 
-static void trata_get(quadro_t *q)
-{
+// ============================================================
+// Função de Tratamento do get
+// ============================================================
+static void trata_get(quadro_t *q) {
+    // --- 1. Abre o Arquivo ---
     char nome[MAX_DADOS + 1];
-    uint8_t buf[MAX_DADOS], tam_bytes[8];
-    struct stat st;
-    quadro_t resp;
-    FILE *arq;
-    size_t lidos;
-
     copia_texto(nome, q->dados, q->tam);
     printf("get %s\n", nome);
 
+    struct stat st;
     if (stat(nome, &st) < 0) {
         responde_erro(erro_errno(errno));
         return;
@@ -144,15 +171,18 @@ static void trata_get(quadro_t *q)
         responde_erro(E_NAO_ARQ);
         return;
     }
-    arq = fopen(nome, "rb");
+    FILE *arq = fopen(nome, "rb");
     if (arq == NULL) {
         responde_erro(erro_errno(errno));
         return;
     }
 
+    // --- 2. Manda o Tamanho e Espera o OK do Cliente ---
+    uint8_t tam_bytes[8];
     escreve_tamanho(tam_bytes, st.st_size);
     envia(&con, T_DESCRITOR, tam_bytes, 8);
 
+    quadro_t resp;
     if (recebe(&con, &resp, 0) < 0) {
         fprintf(stderr, "cliente parou de responder\n");
         fclose(arq);
@@ -171,6 +201,9 @@ static void trata_get(quadro_t *q)
         return;
     }
 
+    // --- 3. Manda os Dados (para-e-espera) ---
+    uint8_t buf[MAX_DADOS];
+    size_t lidos;
     while ((lidos = fread(buf, 1, sizeof(buf), arq)) > 0) {
         if (envia_bloco(T_DADOS, buf, lidos) < 0) {
             fclose(arq);
@@ -179,31 +212,32 @@ static void trata_get(quadro_t *q)
     }
     fclose(arq);
 
+    // --- 4. Fim da Transferencia ---
     envia(&con, T_FIM, NULL, 0);
     espera_ack_final();
     printf("enviado %s (%lld bytes)\n", nome, (long long)st.st_size);
 }
 
-static void trata_put(quadro_t *q)
-{
-    char nome_rec[MAX_DADOS + 1], nome[MAX_DADOS + 1];
-    quadro_t resp;
-    FILE *arq;
-    unsigned long long tam, recebidos = 0;
-    int erro;
-
+// ============================================================
+// Função de Tratamento do put
+// ============================================================
+static void trata_put(quadro_t *q) {
+    // --- 1. Confere se Da pra Criar o Arquivo ---
+    char nome_rec[MAX_DADOS + 1];
+    char nome[MAX_DADOS + 1];
     copia_texto(nome_rec, q->dados, q->tam);
     strcpy(nome, basename(nome_rec));
     printf("put %s\n", nome);
 
-    erro = pode_escrever(nome);
+    int erro = pode_escrever(nome);
     if (erro >= 0) {
         responde_erro(erro);
         return;
     }
     envia(&con, T_OK, NULL, 0);
 
-    /* agora vem o tamanho */
+    // --- 2. Recebe o Tamanho ---
+    quadro_t resp;
     if (recebe(&con, &resp, 0) < 0) {
         fprintf(stderr, "cliente parou de responder\n");
         return;
@@ -213,19 +247,22 @@ static void trata_put(quadro_t *q)
         guarda_se_comando(&resp);
         return;
     }
-    tam = le_tamanho(resp.dados);
+    unsigned long long tam = le_tamanho(resp.dados);
 
+    // --- 3. Confere o Espaco e Cria o Arquivo ---
     if (espaco_livre(".") < tam) {
         responde_erro(E_ESPACO);
         return;
     }
-    arq = fopen(nome, "wb");
+    FILE *arq = fopen(nome, "wb");
     if (arq == NULL) {
         responde_erro(erro_errno(errno));
         return;
     }
     envia(&con, T_OK, NULL, 0);
 
+    // --- 4. Recebe os Dados (para-e-espera) ---
+    unsigned long long recebidos = 0;
     for (;;) {
         if (recebe(&con, &resp, 0) < 0) {
             fprintf(stderr, "cliente parou de responder, apagando %s\n", nome);
@@ -256,69 +293,86 @@ static void trata_put(quadro_t *q)
     }
     fclose(arq);
 
-    if (recebidos != tam)
+    // --- 5. Resultado ---
+    if (recebidos != tam) {
         fprintf(stderr, "aviso: esperava %llu bytes e chegaram %llu\n", tam, recebidos);
+    }
     printf("recebido %s (%llu bytes)\n", nome, recebidos);
 }
 
-static void uso(const char *prog)
-{
+// ============================================================
+// Função de Uso do Programa
+// ============================================================
+static void uso(const char *prog) {
     fprintf(stderr, "uso: %s [-v] <interface> [diretorio]\n", prog);
     exit(1);
 }
 
-int main(int argc, char **argv)
-{
-    quadro_t q;
-    int verbose = 0, i = 1;
-    char cwd[4096];
+// ============================================================
+// FUNÇÃO PRINCIPAL
+// ============================================================
+int main(int argc, char **argv) {
 
+    // 1. Le as Opções da Linha de Comando
+    int verbose = 0;
+    int i = 1;
     if (argc > 1 && strcmp(argv[1], "-v") == 0) {
         verbose = 1;
         i++;
     }
-    if (argc - i < 1 || argc - i > 2)
+    if (argc - i < 1 || argc - i > 2) {
         uso(argv[0]);
+    }
 
+    // 2. Entra no Diretorio Servido
     if (argc - i == 2 && chdir(argv[i + 1]) < 0) {
         perror(argv[i + 1]);
         return 1;
     }
 
-    if (abre_conexao(&con, argv[i], NULL) < 0)
+    // 3. Abre a Conexao
+    if (abre_conexao(&con, argv[i], NULL) < 0) {
         return 1;
+    }
     con.verbose = verbose;
     inicia_sequencia(&con);
 
     setvbuf(stdout, NULL, _IOLBF, 0);
-    if (getcwd(cwd, sizeof(cwd)))
+    char cwd[4096];
+    if (getcwd(cwd, sizeof(cwd))) {
         printf("servidor esperando comandos em %s (diretorio %s)\n", argv[i], cwd);
+    }
 
+    // 4. Laco de Atendimento
+    quadro_t q;
     for (;;) {
-        if (recebe(&con, &q, 1) < 0)
+        if (recebe(&con, &q, 1) < 0) {
             continue;
+        }
 
         switch (q.tipo) {
-        case T_CD:
-            trata_cd(&q);
-            break;
-        case T_LS:
-            trata_ls(&q);
-            break;
-        case T_GET:
-            trata_get(&q);
-            break;
-        case T_PUT:
-            trata_put(&q);
-            break;
-        default:
-            /* resto de alguma operacao que ja acabou, ignora */
-            if (verbose)
-                fprintf(stderr, "  ignorando %s fora de operacao\n", nome_tipo(q.tipo));
-            break;
+            case T_CD:
+                trata_cd(&q);
+                break;
+            case T_LS:
+                trata_ls(&q);
+                break;
+            case T_GET:
+                trata_get(&q);
+                break;
+            case T_PUT:
+                trata_put(&q);
+                break;
+            default:
+                // Resto de alguma operacao que ja acabou, ignora
+                if (verbose) {
+                    fprintf(stderr, "  ignorando %s fora de operacao\n", nome_tipo(q.tipo));
+                }
+                break;
         }
     }
 
+    // 5. Encerra
     fecha_conexao(&con);
     return 0;
 }
